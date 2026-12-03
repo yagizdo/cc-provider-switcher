@@ -302,6 +302,10 @@ Quit every Claude Code session before you run `ccs account switch`, then start C
 
 Claude Code refreshes the login after you save it, so `switch` first copies the current login into the profile with the same account and organization. If no profile matches, `switch` stops and changes nothing. Run `ccs account save <name>` first.
 
+Before you sign in to another account with `/login` in Claude Code, run `ccs account save <name>` for the account you are leaving. ccs does not see a `/login`. If you skip the save, that profile keeps an old login that Claude Code has already replaced, and when you switch back to it, Claude Code asks you to log in again.
+
+Use `/login` to change accounts, not `/logout`. `/logout` revokes the login at Anthropic, so a profile saved from that login stops working. `/login` leaves the previous login valid.
+
 ### When a provider is active
 
 While a provider is active, Claude Code does not use your `/login` account. `ccs <provider>` writes `ANTHROPIC_AUTH_TOKEN`, and Claude Code ranks that token above the login. `ccs account switch` still swaps the saved login, and Claude Code uses it again once you remove the provider with `ccs reset`.

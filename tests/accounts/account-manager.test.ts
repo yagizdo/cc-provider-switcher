@@ -72,6 +72,16 @@ describe('switchAccount', () => {
     expect(saved.credentials).toEqual({ token: 'refreshed' })
   })
 
+  it('keeps the refreshed login when switching to the profile that is already active', async () => {
+    const work = { accountUuid: 'u1', organizationUuid: 'org-work', emailAddress: 'me@work' }
+    await fs.mkdir(accountsDir, { recursive: true })
+    await fs.writeFile(path.join(accountsDir, 'work.json'), JSON.stringify({ credentials: { token: 'old' }, oauthAccount: work, savedAt: '' }))
+    await fs.writeFile(credPath, JSON.stringify({ token: 'refreshed' }))
+    await fs.writeFile(claudeConfigPath, JSON.stringify({ oauthAccount: work }))
+    await switchAccount('work', fileStore(credPath), accountsDir, claudeConfigPath)
+    expect(JSON.parse(await fs.readFile(credPath, 'utf-8'))).toEqual({ token: 'refreshed' })
+  })
+
   it('refuses to overwrite a login that no profile owns', async () => {
     await fs.mkdir(accountsDir, { recursive: true })
     await fs.writeFile(path.join(accountsDir, 'personal.json'), JSON.stringify({ credentials: { token: 'p' }, savedAt: '' }))
