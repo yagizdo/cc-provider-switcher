@@ -11,7 +11,8 @@ import * as display from '../utils/display.js'
 // commander's optional [region] would take the first word after `--`, so the tail is cut off before parsing.
 export function splitClaudeArgs(argv: string[]): { argv: string[]; claudeArgs: string[] } {
   const i = argv.indexOf('--')
-  if (argv[2] !== 'run' || i === -1) return { argv, claudeArgs: [] }
+  const isRun = argv[2] === 'run' || (argv[2] === 'account' && argv[3] === 'run')
+  if (!isRun || i === -1) return { argv, claudeArgs: [] }
   return { argv: argv.slice(0, i), claudeArgs: argv.slice(i + 1) }
 }
 
@@ -40,8 +41,13 @@ async function doRun(
     throw err
   }
 
-  const child = spawn('claude', ['--settings', settingsPath, ...claudeArgs], { stdio: 'inherit' })
-  child.on('spawn', () => display.info(`Starting Claude Code with ${provider.name} (this session only)`))
+  spawnClaude(['--settings', settingsPath, ...claudeArgs], process.env, `Starting Claude Code with ${provider.name} (this session only)`, cleanup)
+}
+
+// Runs claude in this terminal and exits the way it did; cleanup runs once claude is gone or failed to start.
+export function spawnClaude(args: string[], env: NodeJS.ProcessEnv, startMsg: string, cleanup = () => {}): void {
+  const child = spawn('claude', args, { stdio: 'inherit', env })
+  child.on('spawn', () => display.info(startMsg))
 
   // The terminal sends Ctrl+C to claude as well; ccs waits for claude to decide.
   const ignore = () => {}

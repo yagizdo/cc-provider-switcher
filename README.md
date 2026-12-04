@@ -91,10 +91,12 @@ ccs seed
 | `ccs reset --project` | Reset project-level settings |
 | `ccs reset --all` | Reset both user and project settings |
 | `ccs doctor` | Diagnose environment issues |
+| `ccs account add <name>` | Create a profile folder with its own Claude Code login |
+| `ccs account run <name> [-- args]` | Start Claude Code with a profile folder |
 | `ccs account save <name>` | Save current Claude credentials |
 | `ccs account switch <name>` | Restore saved credentials |
-| `ccs account list` | List saved credential profiles |
-| `ccs account delete <name>` | Delete a saved profile |
+| `ccs account list` | List profile folders and saved logins |
+| `ccs account delete <name>` | Delete a profile folder or a saved login |
 
 `ccs -` remembers what `settings.json` held just before each switch, so a provider you set by hand counts too. If that URL matches no provider ccs knows, `ccs -` says so and changes nothing.
 
@@ -279,7 +281,33 @@ ccs modifies only the `env` block in Claude Code settings. It never touches othe
 
 ## Multi-account management
 
-Save and restore Claude Pro credentials:
+### One folder per account
+
+Each account gets its own Claude Code folder. Claude Code keeps the login there and refreshes it itself. ccs never reads or copies the token.
+
+```sh
+ccs account add work        # create ~/.ccs/profiles/work
+ccs account run work        # start Claude Code with it
+ccs account run work -- -c  # claude flags go after --
+ccs account list
+ccs account delete work
+```
+
+The first `ccs account run work` opens Claude Code's setup. Pick a theme, then log in with the work account. After that, `ccs account run work` starts already logged in. For a shorter command, add an alias: `alias cw='ccs account run work'` in zsh, `alias cw 'ccs account run work'` in fish.
+
+The rest of `~/.claude` is linked into the profile folder: settings, `CLAUDE.md`, skills, agents, commands, hooks, plugins and any files of your own. A change made from one account shows up in all of them. That includes a provider you pick with `ccs <provider>`. Each account keeps its own login, `/resume` sessions, prompt history and Claude Code caches. `add` copies your MCP servers and trusted folders from `~/.claude.json` once; after that each account has its own copy.
+
+Auto memory is shared as well. `ccs account run` tells Claude Code to keep it in `~/.claude/projects/<project>/memory`, where a plain `claude` keeps it. If you open the same project with a work and a personal account, what Claude saved in one is sent with the other account's requests. To keep an account's memory to itself, create it with `ccs account add <name> --own-memory`. If you pass your own `--settings` after `--`, Claude Code uses only yours, and memory for that session stays in the profile.
+
+Two accounts can run at the same time in two terminals. Each uses its own login.
+
+`ccs account delete work` signs the profile out through Claude Code (`claude auth logout`, which also removes its Keychain item). It then copies memory files that exist only in the profile into the shared memory, without overwriting any, moves the profile's sessions and memory to `~/.ccs/backups/`, and removes the folder. It removes the links without following them, so nothing in `~/.claude` is deleted. If you installed a plugin from inside the profile, `delete` stops and tells you: the other accounts load that plugin from the profile folder.
+
+Leave the folder where `add` created it. Claude Code names the Keychain item after the folder path, so a moved folder looks logged out.
+
+### Saved logins
+
+The older way copies the login token in and out of Claude Code's folder. It still works, but a copied token goes stale once Claude Code refreshes it. Save and restore Claude Pro credentials:
 
 ```sh
 ccs account save work       # save current credentials as "work"
@@ -316,7 +344,7 @@ With a provider active and a login saved, Claude Code shows "Both ANTHROPIC_AUTH
 
 ### Separate config folders
 
-When `CLAUDE_CONFIG_DIR` is set, Claude Code reads its settings and login from that folder. Run ccs with the same value and it uses the folder too: `ccs <provider>`, `ccs reset`, `ccs status`, `ccs doctor` and `ccs account` read and write the files and the Keychain item that belong to it. `ccs status` prints the folder on a `Config dir` line.
+When `CLAUDE_CONFIG_DIR` is set, Claude Code reads its settings and login from that folder. `ccs account run` sets it for you. Run ccs with the same value and it uses the folder too: `ccs <provider>`, `ccs reset`, `ccs status`, `ccs doctor` and `ccs account` read and write the files and the Keychain item that belong to it. `ccs status` prints the folder on a `Config dir` line.
 
 ```sh
 export CLAUDE_CONFIG_DIR=~/.claude-work
