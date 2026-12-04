@@ -12,6 +12,8 @@ export async function writeFileAtomically(
   data: string,
   mode = 0o644
 ): Promise<void> {
+  // A rename onto a symlink replaces the link; write to its target so a shared file stays shared.
+  filePath = await fs.realpath(filePath).catch(() => filePath)
   const dir = path.dirname(filePath)
   await ensureDir(dir)
   const tmp = path.join(dir, `.ccs-tmp-${process.pid}-${Date.now()}`)
