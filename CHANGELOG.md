@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.7.1 — 2026-12-04
+
+### Bug Fixes
+
+- Switching to the profile you were already logged in with wrote an older copy of the login back. Claude Code had replaced that copy when it refreshed the token, so it asked you to log in again right after the switch. `ccs account switch` now keeps the current login (e8164b5)
+
+### Improvements
+
+- The README now says to run `ccs account save <name>` before you change accounts with `/login`, and to use `/login` instead of `/logout`. `/logout` revokes the login at Anthropic, so a profile saved from it stops working (e8164b5)
+
+**Full Changelog:** https://github.com/yagizdo/cc-provider-switcher/compare/v0.7.0...v0.7.1
+
 ## v0.7.0 — 2026-11-28
 
 ### Features
