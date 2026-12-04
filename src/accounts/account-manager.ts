@@ -49,11 +49,13 @@ export async function switchAccount(
   claudeConfigPath = CLAUDE_GLOBAL_CONFIG_FILE
 ): Promise<void> {
   const accountPath = path.join(accountsDir, `${name}.json`)
-  const snapshot = await readJsonFile<AccountSnapshot>(accountPath)
+  let snapshot = await readJsonFile<AccountSnapshot>(accountPath)
   if (!snapshot) throw new Error(`Account "${name}" not found.`)
 
   const claudeConfig = await readJsonFile<Record<string, unknown>>(claudeConfigPath)
   await saveBackCurrent(store, accountsDir, claudeConfig?.oauthAccount)
+  // When `name` is the active profile, the save-back just wrote the newer login into it; the copy read above is stale.
+  snapshot = (await readJsonFile<AccountSnapshot>(accountPath)) ?? snapshot
 
   await store.write(JSON.stringify(snapshot.credentials))
 
