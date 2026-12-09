@@ -7,7 +7,7 @@ import { readJsonFile, writeJsonFile } from '../utils/fs.js'
 
 // A folder profile is a CLAUDE_CONFIG_DIR of its own: Claude Code keeps and refreshes its login there,
 // and ccs never reads or stores the token.
-export interface ProfileDirs {
+interface ProfileDirs {
   profiles: string
   backups: string
   shared: string
@@ -26,6 +26,18 @@ interface ProfileMeta {
 }
 
 const META_FILE = '.ccs-profile.json'
+
+// Entries Claude Code reads from the config folder but does not create on start. When ~/.claude lacks one, a profile
+// session would create it inside the profile, where no other account sees it; an empty one in ~/.claude gets linked.
+const SEEDED: [name: string, content: string | null][] = [
+  ['CLAUDE.md', ''],
+  ['settings.json', '{}\n'],
+  ['agents', null],
+  ['skills', null],
+  ['commands', null],
+  ['rules', null],
+  ['output-styles', null],
+]
 
 // Entries tied to a login, an organization, one process or one account's sessions. The list is the one
 // Claude Code's own runner skips when it copies a config folder (2.1.335), plus transcripts and prompt history.
@@ -86,6 +98,9 @@ export async function createProfile(name: string, opts: ProfileMeta, dirs = DEFA
   } catch (err) {
     // A half-built folder would block a retry with "already exists"; rm does not follow its links.
     await fs.rm(dir, { recursive: true, force: true })
+    if ((err as NodeJS.ErrnoException).code === 'EPERM' && process.platform === 'win32') {
+      throw new Error('Windows creates symbolic links only with Developer Mode on or from an administrator terminal. Turn on Developer Mode and run the command again.')
+    }
     throw err
   }
   return dir
@@ -102,19 +117,44 @@ async function copyConfig(dir: string, sharedConfig: string): Promise<void> {
 
 // Links every shared entry the profile does not have yet, so a folder Claude Code adds later shows up on the next run.
 // Links point at the real target: Claude Code writes through one symlink hop and would replace a second link with a file.
-export async function linkShared(dir: string, sharedDir = CLAUDE_HOME_DIR): Promise<void> {
+// Returns the shared names the profile holds as real entries: those are not shared and drift from ~/.claude.
+export async function linkShared(dir: string, sharedDir = CLAUDE_HOME_DIR): Promise<string[]> {
   const shared = await fs.realpath(sharedDir).catch(() => null)
-  if (!shared) return
+  if (!shared) return []
+  for (const [name, content] of SEEDED) {
+    const entry = path.join(shared, name)
+    if (await fs.lstat(entry).catch(() => null)) continue
+    // wx and a plain mkdir never replace what appeared in the meantime, such as a dotfiles link.
+    await (content === null ? fs.mkdir(entry) : fs.writeFile(entry, content, { flag: 'wx' })).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'EEXIST') throw err
+    })
+  }
+  const drifted: string[] = []
   for (const name of await fs.readdir(shared)) {
     if (!isShared(name)) continue
     const link = path.join(dir, name)
-    if (await fs.lstat(link).catch(() => null)) continue
+    const stat = await fs.lstat(link).catch(() => null)
+    if (stat) {
+      if (!stat.isSymbolicLink()) drifted.push(name)
+      continue
+    }
     const target = await fs.realpath(path.join(shared, name)).catch(() => path.join(shared, name))
     // Another run of the same profile may have linked it a moment ago.
     await fs.symlink(target, link).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== 'EEXIST') throw err
     })
   }
+  return drifted
+}
+
+// The folder to pass as autoMemoryDirectory, or undefined to leave the choice to Claude Code. A user-level
+// autoMemoryDirectory is one folder for every project and reaches the profile through the linked settings.json:
+// a shared profile then needs nothing, and an --own-memory profile needs its own folder.
+export async function autoMemoryFor(dir: string, cwd: string, sharedDir = CLAUDE_HOME_DIR): Promise<string | undefined> {
+  const settings = await readJsonFile<{ autoMemoryDirectory?: unknown }>(path.join(sharedDir, 'settings.json'))
+  const userSet = typeof settings?.autoMemoryDirectory === 'string'
+  if ((await readProfileMeta(dir)).ownMemory) return userSet ? memoryDirFor(cwd, dir) : undefined
+  return userSet ? undefined : memoryDirFor(cwd, sharedDir)
 }
 
 // Same rule as Claude Code 2.1.335: the main repository root (worktrees and subfolders share it), else the real cwd;
@@ -148,23 +188,23 @@ function projectKey(dir: string): string {
   return `${key.slice(0, 200)}-${Math.abs(hash).toString(36)}`
 }
 
-export interface DeleteResult {
+interface DeleteResult {
   merged: string[]
   conflicts: string[]
-  backup?: string
+  backup: string
 }
 
-function claudeLogout(dir: string): Promise<void> {
+async function claudeLogout(dir: string): Promise<void> {
   const res = spawnSync('claude', ['auth', 'logout'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: 'inherit' })
   if (res.error) {
     throw new Error(`Could not run "claude auth logout" (${res.error.message}). Nothing was deleted.`)
   }
   if (res.status !== 0) throw new Error(`"claude auth logout" failed (exit ${res.status}). Nothing was deleted.`)
-  return Promise.resolve()
 }
 
-// Signs out through Claude Code (it removes the Keychain item), keeps the profile's memory and sessions,
-// then removes the folder. fs.rm unlinks symlinks without following them, so ~/.claude is never touched.
+// Signs out through Claude Code (it removes the Keychain item or the plaintext login file), adds a shared profile's
+// memory to the shared memory, then moves the whole folder into the backups: files a session created inside the
+// profile are the user's work, and ccs does not know them all. The links move as links; ~/.claude is never touched.
 export async function deleteProfile(
   name: string,
   dirs = DEFAULT_DIRS,
@@ -175,30 +215,36 @@ export async function deleteProfile(
   if (!(await profileExists(name, dirs))) throw new Error(`Profile "${name}" not found.`)
 
   const shared = await fs.realpath(dirs.shared).catch(() => dirs.shared)
+  const blocking: string[] = []
   for (const file of ['installed_plugins.json', 'known_marketplaces.json']) {
-    const text = await fs.readFile(path.join(shared, 'plugins', file), 'utf-8').catch(() => '')
-    if (text.includes(dir + path.sep)) {
-      throw new Error(
-        `Plugins installed from profile "${name}" are recorded under its folder (${file}). Remove them, or install them again from a plain "claude" session, then delete the profile.`
-      )
+    const data = await readJsonFile<Record<string, unknown>>(path.join(shared, 'plugins', file))
+    const entries = data?.plugins && typeof data.plugins === 'object' ? data.plugins : (data ?? {})
+    for (const [key, value] of Object.entries(entries)) {
+      if (JSON.stringify(value).includes(dir + path.sep)) blocking.push(key)
     }
+  }
+  if (blocking.length > 0) {
+    throw new Error(
+      `These plugins were installed from profile "${name}" and are loaded from its folder: ${blocking.join(', ')}. Remove them, or install them again from a plain "claude" session, then delete the profile.`
+    )
   }
 
   await logout(dir)
 
-  const result: DeleteResult = { merged: [], conflicts: [] }
-  const projects = path.join(dir, 'projects')
-  for (const project of await fs.readdir(projects, { withFileTypes: true }).catch(() => [])) {
-    if (!project.isDirectory()) continue
-    await mergeMemory(path.join(projects, project.name, 'memory'), path.join(shared, 'projects', project.name, 'memory'), project.name, result)
+  const result: DeleteResult = {
+    merged: [],
+    conflicts: [],
+    backup: path.join(dirs.backups, `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}`),
   }
-
-  if ((await fs.lstat(projects).catch(() => null))?.isDirectory()) {
-    result.backup = path.join(dirs.backups, `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
-    await fs.mkdir(result.backup, { recursive: true })
-    await fs.rename(projects, path.join(result.backup, 'projects'))
+  if (!(await readProfileMeta(dir)).ownMemory) {
+    const projects = path.join(dir, 'projects')
+    for (const project of await fs.readdir(projects, { withFileTypes: true }).catch(() => [])) {
+      if (!project.isDirectory()) continue
+      await mergeMemory(path.join(projects, project.name, 'memory'), path.join(shared, 'projects', project.name, 'memory'), project.name, result)
+    }
   }
-  await fs.rm(dir, { recursive: true })
+  await fs.mkdir(dirs.backups, { recursive: true })
+  await fs.rename(dir, result.backup)
   return result
 }
 

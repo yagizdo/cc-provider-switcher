@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import os from 'os'
 import path from 'path'
 import fs from 'fs/promises'
-import { deleteProfile } from '../../src/accounts/profile-dirs.js'
+import { autoMemoryFor, deleteProfile, linkShared } from '../../src/accounts/profile-dirs.js'
 
 const tmpDir = path.join(os.tmpdir(), `ccs-profiles-test-${process.pid}`)
 const dirs = {
@@ -56,5 +56,60 @@ describe('deleteProfile', () => {
     await expect(deleteProfile('WORK', dirs, async () => { loggedOut = true })).rejects.toThrow('not found')
     expect(loggedOut).toBe(false)
     expect((await fs.lstat(profile)).isDirectory()).toBe(true)
+  })
+
+  // A file a profile session created (no ~/.claude entry to link to) is the user's work; delete must not destroy it.
+  it('keeps the real files of the profile in the backup', async () => {
+    await fs.mkdir(dirs.shared, { recursive: true })
+    await fs.mkdir(path.join(profile, 'agents'), { recursive: true })
+    await fs.writeFile(path.join(profile, 'CLAUDE.md'), 'mine')
+    await fs.writeFile(path.join(profile, 'agents', 'a.md'), 'agent')
+
+    const result = await deleteProfile('work', dirs, async () => {})
+
+    await expect(fs.lstat(profile)).rejects.toThrow()
+    expect(await fs.readFile(path.join(result.backup!, 'CLAUDE.md'), 'utf-8')).toBe('mine')
+    expect(await fs.readFile(path.join(result.backup!, 'agents', 'a.md'), 'utf-8')).toBe('agent')
+  })
+
+  // --own-memory promises the memory stays with that account, after a delete too.
+  it('does not merge the memory of an --own-memory profile', async () => {
+    await fs.mkdir(profileMemory, { recursive: true })
+    await fs.writeFile(path.join(profile, '.ccs-profile.json'), '{"ownMemory":true}')
+    await fs.writeFile(path.join(profileMemory, 'b.md'), 'private')
+
+    const result = await deleteProfile('work', dirs, async () => {})
+
+    expect(result.merged).toEqual([])
+    await expect(fs.lstat(path.join(sharedMemory, 'b.md'))).rejects.toThrow()
+  })
+})
+
+describe('linkShared', () => {
+  // Claude Code would create a missing entry inside the profile, where no other account sees it.
+  it('links customization entries even when ~/.claude has none yet', async () => {
+    await fs.mkdir(dirs.shared, { recursive: true })
+    await fs.mkdir(profile, { recursive: true })
+
+    await linkShared(profile, dirs.shared)
+
+    for (const name of ['CLAUDE.md', 'settings.json', 'agents', 'skills']) {
+      expect((await fs.lstat(path.join(profile, name))).isSymbolicLink()).toBe(true)
+    }
+  })
+})
+
+describe('autoMemoryFor', () => {
+  // A user-level autoMemoryDirectory reaches the profile through the linked settings.json: ccs must not split
+  // memory from a plain claude, and an --own-memory profile must not end up in that folder.
+  it('follows a user-level autoMemoryDirectory', async () => {
+    await fs.mkdir(dirs.shared, { recursive: true })
+    await fs.mkdir(profile, { recursive: true })
+    await fs.writeFile(path.join(dirs.shared, 'settings.json'), '{"autoMemoryDirectory":"~/vault"}')
+
+    expect(await autoMemoryFor(profile, tmpDir, dirs.shared)).toBeUndefined()
+
+    await fs.writeFile(path.join(profile, '.ccs-profile.json'), '{"ownMemory":true}')
+    expect(await autoMemoryFor(profile, tmpDir, dirs.shared)).toContain(path.join(await fs.realpath(profile), 'projects'))
   })
 })
