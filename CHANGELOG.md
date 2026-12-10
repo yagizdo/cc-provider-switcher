@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.8.0 — 2026-12-10
+
+### Features
+
+- `ccs account add <name>` creates a Claude Code folder for one account at `~/.ccs/profiles/<name>`, and `ccs account run <name>` starts Claude Code with it. Claude Code keeps and refreshes the login there itself, so ccs never reads or copies the token. Two accounts can run at the same time in two terminals (98d88fe)
+- A profile folder links the rest of `~/.claude`: settings, `CLAUDE.md`, skills, agents, commands, hooks and plugins. A change made from one account shows up in all of them. If `~/.claude` has no `CLAUDE.md`, `settings.json`, `agents`, `skills`, `commands`, `rules` or `output-styles` yet, `add` and `run` create the missing ones there, empty, so they are shared too. `run` tells you when a profile holds its own copy of one (98d88fe, 439d541)
+- Auto memory is shared between accounts. Create an account with `--own-memory` to keep its memory to itself. If your `~/.claude/settings.json` sets `autoMemoryDirectory`, ccs leaves it alone (98d88fe, 439d541)
+- `ccs account delete <name>` on a profile folder signs it out with `claude auth logout`, copies memory files that exist only in the profile into the shared memory without overwriting any, and moves the whole folder to `~/.ccs/backups/`. It stops if you installed a plugin from inside the profile, because the other accounts load that plugin from there (98d88fe, 439d541)
+
+### Bug Fixes
+
+- A symlinked `settings.json`, as in a dotfiles setup, became a plain file the next time ccs wrote it. ccs now writes to the file the link points to (98d88fe)
+
+### Improvements
+
+- `ccs account save` refuses a name that a profile folder already uses (439d541)
+
+**Full Changelog:** https://github.com/yagizdo/cc-provider-switcher/compare/v0.7.1...v0.8.0
+
 ## v0.7.1 — 2026-12-04
 
 ### Bug Fixes
